@@ -1,0 +1,25 @@
+# Build output
+target/
+*.class
+
+# Maven wrapper downloads
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local env / secrets
+.env
+*.local.yml
+
+# Benchmark raw output (curated results live in benchmarks/results.md)
+benchmarks/raw/
