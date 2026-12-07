@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
   cloud:
     gateway:
       server:
@@ -17,9 +21,30 @@ spring:
               uri: ${UPSTREAM_URI:http://localhost:8081}
               predicates:
                 - Path=/**
+              filters:
+                - RateLimit
+
+ratelimiter:
+  # Demo identities. API key -> client id + tier.
+  api-keys:
+    free-demo-key: { id: demo-free, tier: FREE }
+    paid-demo-key: { id: demo-paid, tier: PAID }
+  # Default limit per tier (every tier must be present; checked at startup).
+  tiers:
+    FREE: { limit: 100, period: 1m }
+    PAID: { limit: 1000, period: 1m }
+  # Per-route overrides, keyed by route id. Omitted fields fall back to the defaults above.
+  routes:
+    upstream:
+      algorithm: TOKEN_BUCKET
 
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+  endpoint:
+    health:
+      # Expose /actuator/health/liveness and /readiness outside Kubernetes too.
+      probes:
+        enabled: true
