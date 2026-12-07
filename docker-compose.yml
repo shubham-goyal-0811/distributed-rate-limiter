@@ -3,9 +3,12 @@ x-gateway: &gateway
   image: ratelimiter-gateway:local
   environment:
     UPSTREAM_URI: http://upstream:80
+    REDIS_HOST: redis
   depends_on:
-    - upstream
-    - redis
+    upstream:
+      condition: service_started
+    redis:
+      condition: service_healthy
 
 services:
   redis:
