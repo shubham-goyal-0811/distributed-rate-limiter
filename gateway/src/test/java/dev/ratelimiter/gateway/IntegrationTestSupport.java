@@ -27,9 +27,13 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
  */
 @ExtendWith(DockerRequiredCondition.class)
 @SpringBootTest(webEnvironment = RANDOM_PORT, properties = {
-        // Small FREE limit on the test route so end-to-end tests can exhaust it quickly.
+        // Small limits on the test routes so end-to-end tests can exhaust them quickly.
         "ratelimiter.routes.upstream.tiers.FREE.limit=3",
         "ratelimiter.routes.upstream.tiers.FREE.period=1m",
+        "ratelimiter.routes.public.tiers.ANONYMOUS.limit=3",
+        "ratelimiter.routes.public.tiers.ANONYMOUS.period=1m",
+        // As if behind one proxy (nginx), so tests can set the client IP via X-Forwarded-For.
+        "ratelimiter.trusted-proxies=1",
 })
 public abstract class IntegrationTestSupport {
 

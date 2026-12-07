@@ -16,7 +16,14 @@ spring:
           # distribution (and later, cross-instance limit correctness) is observable.
           default-filters:
             - AddResponseHeader=X-Gateway-Instance, ${HOSTNAME:local}
+          # Order matters: first matching route wins, so specific paths go before the catch-all.
           routes:
+            - id: public
+              uri: ${UPSTREAM_URI:http://localhost:8081}
+              predicates:
+                - Path=/public/**
+              filters:
+                - RateLimit
             - id: upstream
               uri: ${UPSTREAM_URI:http://localhost:8081}
               predicates:
@@ -30,13 +37,23 @@ ratelimiter:
     free-demo-key: { id: demo-free, tier: FREE }
     paid-demo-key: { id: demo-paid, tier: PAID }
   # Default limit per tier (every tier must be present; checked at startup).
+  # ANONYMOUS = callers identified by IP only, on routes whose identity mode allows it.
   tiers:
+    ANONYMOUS: { limit: 20, period: 1m }
     FREE: { limit: 100, period: 1m }
     PAID: { limit: 1000, period: 1m }
+  # Reverse proxies in front of the gateway that append to X-Forwarded-For. 0 = ignore the
+  # header (safe default). Compose sets 1 for nginx. Only correct if the gateway is
+  # unreachable except through those proxies.
+  trusted-proxies: ${TRUSTED_PROXIES:0}
   # Per-route overrides, keyed by route id. Omitted fields fall back to the defaults above.
+  # identity: API_KEY (default) | IP | API_KEY_OR_IP
   routes:
+    public:
+      identity: API_KEY_OR_IP
     upstream:
       algorithm: TOKEN_BUCKET
+      identity: API_KEY
 
 management:
   endpoints:

@@ -5,6 +5,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 /** Full HTTP path: API key -> policy -> Lua script in Redis -> headers / 429 -> upstream. */
 class RateLimitEndToEndTest extends IntegrationTestSupport {
 
@@ -58,5 +60,49 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
         client.get().uri("/anything").header("X-API-Key", "paid-demo-key").exchange()
                 .expectStatus().isOk()
                 .expectHeader().valueEquals("RateLimit-Limit", "1000");
+    }
+
+    // --- public route: identity API_KEY_OR_IP, ANONYMOUS limited to 3/min in tests ---
+
+    @Test
+    void publicRouteWithoutKeyIsLimitedPerIp() {
+        for (int i = 0; i < 3; i++) {
+            anonymous("203.0.113.7").expectStatus().isOk()
+                    .expectHeader().valueEquals("RateLimit-Limit", "3");
+        }
+        anonymous("203.0.113.7").expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        anonymous("198.51.100.9").expectStatus().isOk(); // different client IP, own bucket
+    }
+
+    @Test
+    void forgingForwardedForDoesNotEscapeTheLimit() {
+        for (int i = 0; i < 3; i++) {
+            anonymous("10.9.9." + i + ", 203.0.113.7").expectStatus().isOk();
+        }
+        anonymous("10.9.9.99, 203.0.113.7").expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    @Test
+    void publicRouteWithKeyUsesTheClientsTier() {
+        client.get().uri("/public/catalog").header("X-API-Key", "paid-demo-key").exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals("RateLimit-Limit", "1000");
+    }
+
+    @Test
+    void publicRouteWithUnknownKeyIs401NotDowngraded() {
+        client.get().uri("/public/catalog").header("X-API-Key", "nope").exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void ipBucketKeyIsNamespaced() {
+        anonymous("203.0.113.7").expectStatus().isOk();
+
+        assertThat(redis.hasKey("rl:{public:ip:203.0.113.7}:tb").block()).isTrue();
+    }
+
+    private WebTestClient.ResponseSpec anonymous(String forwardedFor) {
+        return client.get().uri("/public/catalog").header("X-Forwarded-For", forwardedFor).exchange();
     }
 }

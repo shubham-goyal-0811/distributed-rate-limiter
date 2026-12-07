@@ -1,7 +1,6 @@
 package dev.ratelimiter.gateway.web;
 
 import dev.ratelimiter.gateway.config.PolicyResolver;
-import dev.ratelimiter.gateway.config.RateLimiterProperties.Client;
 import dev.ratelimiter.gateway.limiter.Algorithm;
 import dev.ratelimiter.gateway.limiter.LimitPolicy;
 import dev.ratelimiter.gateway.limiter.RateLimiter;
@@ -24,42 +23,43 @@ import java.util.Map;
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 /**
- * Route filter {@code RateLimit}: identifies the caller by {@code X-API-Key}, resolves the
- * policy for (route, tier), runs the configured algorithm and either forwards the request
- * or answers 429. Rate-limit headers are set on every response, allowed or not.
+ * Route filter {@code RateLimit}: identifies the caller (API key and/or client IP, per the
+ * route's identity mode), resolves the policy for (route, tier), runs the configured algorithm
+ * and either forwards the request or answers 429. Rate-limit headers are set on every
+ * response, allowed or not.
  */
 @Component
 public class RateLimitGatewayFilterFactory extends AbstractGatewayFilterFactory<Object> {
 
-    public static final String API_KEY_HEADER = "X-API-Key";
-
     private final PolicyResolver policies;
+    private final CallerResolver callers;
     private final Map<Algorithm, RateLimiter> limiters = new EnumMap<>(Algorithm.class);
 
-    public RateLimitGatewayFilterFactory(PolicyResolver policies, List<RateLimiter> limiters) {
+    public RateLimitGatewayFilterFactory(PolicyResolver policies, CallerResolver callers, List<RateLimiter> limiters) {
         super(Object.class);
         this.policies = policies;
+        this.callers = callers;
         limiters.forEach(l -> this.limiters.put(l.algorithm(), l));
     }
 
     @Override
     public GatewayFilter apply(Object config) {
         return (exchange, chain) -> {
-            String apiKey = exchange.getRequest().getHeaders().getFirst(API_KEY_HEADER);
-            Client client = policies.clientFor(apiKey).orElse(null);
-            if (client == null) {
+            String routeId = routeId(exchange);
+            Caller caller = callers.resolve(exchange, policies.identityFor(routeId)).orElse(null);
+            if (caller == null) {
                 return writeJson(exchange.getResponse(), HttpStatus.UNAUTHORIZED,
-                        "{\"error\":\"unauthorized\",\"message\":\"Missing or unknown " + API_KEY_HEADER + "\"}");
+                        "{\"error\":\"unauthorized\",\"message\":\"Missing or unknown "
+                                + CallerResolver.API_KEY_HEADER + "\"}");
             }
 
-            String routeId = routeId(exchange);
-            LimitPolicy policy = policies.resolve(routeId, client.tier());
+            LimitPolicy policy = policies.resolve(routeId, caller.tier());
             RateLimiter limiter = limiters.get(policy.algorithm());
             if (limiter == null) {
                 return Mono.error(new IllegalStateException("No limiter for algorithm " + policy.algorithm()));
             }
 
-            return limiter.tryAcquire(routeId, client.id(), policy).flatMap(decision -> {
+            return limiter.tryAcquire(routeId, caller.id(), policy).flatMap(decision -> {
                 RateLimitHeaders.apply(exchange.getResponse().getHeaders(), decision);
                 if (decision.allowed()) {
                     return chain.filter(exchange);
