@@ -1,0 +1,23 @@
+-- Token bucket: atomic check-and-consume.
+--
+-- KEYS[1]  bucket key (a hash), e.g. rl:{route:client}:tb
+-- ARGV[1]  capacity            integer, max tokens the bucket can hold (= burst size)
+-- ARGV[2]  refill rate         decimal, tokens added per second
+-- ARGV[3]  requested           integer, tokens this request needs (normally 1)
+--
+-- Returns an array of 4 integers:
+--   [1] allowed         1 if the tokens were consumed, 0 if rejected
+--   [2] remaining       whole tokens left after this call (floor)
+--   [3] retry_after_ms  ms until `requested` tokens will be available; 0 when allowed
+--   [4] reset_ms        ms until the bucket is completely full again
+--
+-- Rules:
+--   * "now" comes from redis.call('TIME'), never from the caller (instance clocks drift).
+--   * A missing key means a full bucket.
+--   * A rejected request must not consume anything.
+--   * Set a TTL so an idle bucket expires; once it would be full anyway, deleting it
+--     changes nothing (see the "missing key" rule).
+--   * Redis truncates Lua numbers to integers on return; round deliberately (floor/ceil).
+
+-- TODO(milestone 2): your implementation here.
+return redis.error_reply('token_bucket.lua not implemented yet')
