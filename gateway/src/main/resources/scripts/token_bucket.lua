@@ -11,13 +11,56 @@
 --   [3] retry_after_ms  ms until `requested` tokens will be available; 0 when allowed
 --   [4] reset_ms        ms until the bucket is completely full again
 --
--- Rules:
---   * "now" comes from redis.call('TIME'), never from the caller (instance clocks drift).
---   * A missing key means a full bucket.
---   * A rejected request must not consume anything.
---   * Set a TTL so an idle bucket expires; once it would be full anyway, deleting it
---     changes nothing (see the "missing key" rule).
---   * Redis truncates Lua numbers to integers on return; round deliberately (floor/ceil).
+-- Approach: lazy refill. Nothing adds tokens in the background; each call computes how
+-- many tokens accrued since the previous call from the stored timestamp. Redis runs one
+-- script at a time, so read-compute-write below is atomic without WATCH/MULTI.
 
--- TODO(milestone 2): your implementation here.
-return redis.error_reply('token_bucket.lua not implemented yet')
+local key       = KEYS[1]
+local capacity  = tonumber(ARGV[1])
+local rate      = tonumber(ARGV[2])
+local requested = tonumber(ARGV[3])
+
+-- Redis server clock, never the caller's: all gateway instances share one time source,
+-- so instance clock skew cannot mint extra tokens. TIME returns {seconds, microseconds}.
+local time   = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + tonumber(time[2]) / 1000
+
+-- HMGET returns false for missing fields; tonumber(false) is nil.
+local state  = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(state[1])
+local ts     = tonumber(state[2])
+
+-- Missing key == full bucket (new client, or the key expired because it was idle).
+if tokens == nil or ts == nil then
+  tokens = capacity
+  ts     = now_ms
+end
+
+-- Refill for the time elapsed, capped at capacity. Clamp elapsed at 0: after a failover
+-- the new primary's clock may be slightly behind, and a negative refill would steal tokens.
+local elapsed_ms = math.max(0, now_ms - ts)
+tokens = math.min(capacity, tokens + elapsed_ms * rate / 1000)
+
+local allowed        = 0
+local retry_after_ms = 0
+if tokens >= requested then
+  tokens  = tokens - requested
+  allowed = 1
+else
+  -- Rejected: consume nothing; report when enough tokens will exist.
+  retry_after_ms = math.ceil((requested - tokens) * 1000 / rate)
+end
+
+local reset_ms = math.ceil((capacity - tokens) * 1000 / rate)
+
+-- Persist the refilled balance and its timestamp (also on reject, which is equivalent:
+-- the refill up to `now` is already accounted for). Tokens stay fractional: at
+-- 100/min a token accrues every 600 ms, and rounding would lose or invent capacity.
+redis.call('HSET', key, 'tokens', tokens, 'ts', now_ms)
+
+-- Once the bucket would be full, the key carries no information (see "missing key"
+-- above), so let it expire then. PEXPIRE takes ms; must be >= 1.
+redis.call('PEXPIRE', key, math.max(1, reset_ms))
+
+-- Redis converts Lua numbers to integers by truncation; round explicitly instead.
+return { allowed, math.floor(tokens), retry_after_ms, reset_ms }
