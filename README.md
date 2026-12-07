@@ -13,6 +13,7 @@ gateway/              Spring Cloud Gateway app (Java 21, Maven)
 deploy/nginx-lb/      nginx load balancer in front of the gateway instances
 deploy/upstream/      mock upstream (nginx returning a fixed response)
 docker-compose.yml    full local environment
+scripts/              smoke test and (later) benchmark runners
 .github/workflows/    CI
 ```
 
