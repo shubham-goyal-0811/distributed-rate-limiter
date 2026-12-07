@@ -9,6 +9,14 @@ x-gateway: &gateway
       condition: service_started
     redis:
       condition: service_healthy
+  # Readiness = the app has started and accepts traffic. Deliberately not tied to Redis:
+  # whether to serve without Redis is a per-route failure-mode decision, not a health one.
+  healthcheck:
+    test: ["CMD", "curl", "-fs", "http://localhost:8080/actuator/health/readiness"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+    start_period: 10s
 
 services:
   redis:
@@ -47,8 +55,10 @@ services:
       - "8080:8080"
     volumes:
       - ./deploy/nginx-lb/nginx.conf:/etc/nginx/nginx.conf:ro
+    # Start only once every gateway is ready: nginx marks refused upstreams as failed
+    # (per worker, for fail_timeout) and would serve 502s right after startup otherwise.
     depends_on:
-      - gateway-1
-      - gateway-2
-      - gateway-3
-      - gateway-4
+      gateway-1: { condition: service_healthy }
+      gateway-2: { condition: service_healthy }
+      gateway-3: { condition: service_healthy }
+      gateway-4: { condition: service_healthy }

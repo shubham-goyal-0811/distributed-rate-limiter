@@ -33,7 +33,7 @@ jobs:
     needs: build
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up -d --build
+      - run: docker compose up -d --build --wait
       - run: ./scripts/smoke-test.sh
       - name: Dump logs on failure
         if: failure()
