@@ -1,0 +1,51 @@
+x-gateway: &gateway
+  build: ./gateway
+  image: ratelimiter-gateway:local
+  environment:
+    UPSTREAM_URI: http://upstream:80
+  depends_on:
+    - upstream
+    - redis
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  upstream:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/upstream/nginx.conf:/etc/nginx/nginx.conf:ro
+
+  # Four explicit instances (not deploy.replicas) so each has a stable DNS name
+  # for nginx, Prometheus scraping and targeted chaos experiments.
+  gateway-1:
+    <<: *gateway
+    hostname: gateway-1
+  gateway-2:
+    <<: *gateway
+    hostname: gateway-2
+  gateway-3:
+    <<: *gateway
+    hostname: gateway-3
+  gateway-4:
+    <<: *gateway
+    hostname: gateway-4
+
+  lb:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./deploy/nginx-lb/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - gateway-1
+      - gateway-2
+      - gateway-3
+      - gateway-4
