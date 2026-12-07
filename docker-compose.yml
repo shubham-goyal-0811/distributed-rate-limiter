@@ -4,6 +4,8 @@ x-gateway: &gateway
   environment:
     UPSTREAM_URI: http://upstream:80
     REDIS_HOST: redis
+    # nginx is the one proxy in front; gateways publish no ports, so they are only reachable via it.
+    TRUSTED_PROXIES: "1"
   depends_on:
     upstream:
       condition: service_started

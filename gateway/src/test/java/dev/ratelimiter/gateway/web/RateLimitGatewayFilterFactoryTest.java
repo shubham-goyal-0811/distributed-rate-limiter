@@ -32,7 +32,7 @@ import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.G
 class RateLimitGatewayFilterFactoryTest {
 
     private final FakeLimiter limiter = new FakeLimiter();
-    private final GatewayFilter filter = new RateLimitGatewayFilterFactory(resolver(), List.of(limiter)).apply(new Object());
+    private final GatewayFilter filter = filter(limiter);
     private final AtomicBoolean forwarded = new AtomicBoolean();
     private final GatewayFilterChain chain = exchange -> {
         forwarded.set(true);
@@ -70,7 +70,7 @@ class RateLimitGatewayFilterFactoryTest {
 
         assertThat(forwarded).isTrue();
         assertThat(exchange.getResponse().getHeaders().getFirst("RateLimit-Remaining")).isEqualTo("99");
-        assertThat(limiter.lastClientId.get()).isEqualTo("alice");
+        assertThat(limiter.lastClientId.get()).isEqualTo("key:alice");
         assertThat(limiter.lastRouteId.get()).isEqualTo("orders");
         assertThat(limiter.lastPolicy.get()).isEqualTo(new LimitPolicy(Algorithm.TOKEN_BUCKET, 100, Duration.ofMinutes(1)));
     }
@@ -93,7 +93,7 @@ class RateLimitGatewayFilterFactoryTest {
     private static MockServerWebExchange exchange(String apiKey) {
         MockServerHttpRequest.BaseBuilder<?> request = MockServerHttpRequest.get("/orders/1");
         if (apiKey != null) {
-            request.header(RateLimitGatewayFilterFactory.API_KEY_HEADER, apiKey);
+            request.header(CallerResolver.API_KEY_HEADER, apiKey);
         }
         MockServerWebExchange exchange = MockServerWebExchange.from(request);
         exchange.getAttributes().put(GATEWAY_ROUTE_ATTR,
@@ -101,12 +101,17 @@ class RateLimitGatewayFilterFactoryTest {
         return exchange;
     }
 
-    private static PolicyResolver resolver() {
-        return new PolicyResolver(new RateLimiterProperties(
+    private static GatewayFilter filter(RateLimiter limiter) {
+        var properties = new RateLimiterProperties(
                 Map.of("free-key", new Client("alice", Tier.FREE)),
-                Map.of(Tier.FREE, new Limit(100, Duration.ofMinutes(1)),
+                Map.of(Tier.ANONYMOUS, new Limit(20, Duration.ofMinutes(1)),
+                        Tier.FREE, new Limit(100, Duration.ofMinutes(1)),
                         Tier.PAID, new Limit(1000, Duration.ofMinutes(1))),
-                Map.of()));
+                Map.of(),
+                0);
+        PolicyResolver policies = new PolicyResolver(properties);
+        return new RateLimitGatewayFilterFactory(policies, new CallerResolver(policies, properties), List.of(limiter))
+                .apply(new Object());
     }
 
     private static final class FakeLimiter implements RateLimiter {

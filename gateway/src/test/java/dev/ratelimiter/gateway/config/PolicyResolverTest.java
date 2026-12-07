@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class PolicyResolverTest {
 
     private static final Map<Tier, Limit> DEFAULTS = Map.of(
+            Tier.ANONYMOUS, new Limit(20, Duration.ofMinutes(1)),
             Tier.FREE, new Limit(100, Duration.ofMinutes(1)),
             Tier.PAID, new Limit(1000, Duration.ofMinutes(1)));
 
@@ -31,7 +32,7 @@ class PolicyResolverTest {
     @Test
     void routeTierOverrideWinsOverTierDefault() {
         PolicyResolver resolver = resolver(Map.of("search",
-                new RoutePolicy(null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
+                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
 
         assertThat(resolver.resolve("search", Tier.FREE))
                 .isEqualTo(new LimitPolicy(Algorithm.TOKEN_BUCKET, 10, Duration.ofSeconds(30)));
@@ -40,31 +41,39 @@ class PolicyResolverTest {
     @Test
     void tierWithoutRouteOverrideFallsBackToDefaultOnOverriddenRoute() {
         PolicyResolver resolver = resolver(Map.of("search",
-                new RoutePolicy(null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
+                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
 
         assertThat(resolver.resolve("search", Tier.PAID).limit()).isEqualTo(1000);
     }
 
     @Test
     void routeAlgorithmIsUsed() {
-        PolicyResolver resolver = resolver(Map.of("search", new RoutePolicy(Algorithm.TOKEN_BUCKET, null)));
+        PolicyResolver resolver = resolver(Map.of("search", new RoutePolicy(Algorithm.TOKEN_BUCKET, null, null)));
 
         assertThat(resolver.resolve("search", Tier.FREE).algorithm()).isEqualTo(Algorithm.TOKEN_BUCKET);
     }
 
     @Test
+    void identityDefaultsToApiKeyAndRouteCanOverride() {
+        PolicyResolver resolver = resolver(Map.of("public", new RoutePolicy(null, IdentityMode.IP, null)));
+
+        assertThat(resolver.identityFor("orders")).isEqualTo(IdentityMode.API_KEY);
+        assertThat(resolver.identityFor("public")).isEqualTo(IdentityMode.IP);
+    }
+
+    @Test
     void missingTierDefaultFailsAtStartup() {
-        var props = new RateLimiterProperties(Map.of(), Map.of(Tier.FREE, DEFAULTS.get(Tier.FREE)), Map.of());
+        var props = new RateLimiterProperties(Map.of(), Map.of(Tier.FREE, DEFAULTS.get(Tier.FREE)), Map.of(), 0);
 
         assertThatThrownBy(() -> new PolicyResolver(props))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("PAID");
+                .hasMessageContaining("ANONYMOUS");
     }
 
     @Test
     void clientLookupByApiKey() {
         var props = new RateLimiterProperties(
-                Map.of("k1", new Client("alice", Tier.PAID)), DEFAULTS, Map.of());
+                Map.of("k1", new Client("alice", Tier.PAID)), DEFAULTS, Map.of(), 0);
         PolicyResolver resolver = new PolicyResolver(props);
 
         assertThat(resolver.clientFor("k1")).contains(new Client("alice", Tier.PAID));
@@ -73,6 +82,6 @@ class PolicyResolverTest {
     }
 
     private static PolicyResolver resolver(Map<String, RoutePolicy> routes) {
-        return new PolicyResolver(new RateLimiterProperties(Map.of(), DEFAULTS, routes));
+        return new PolicyResolver(new RateLimiterProperties(Map.of(), DEFAULTS, routes, 0));
     }
 }
