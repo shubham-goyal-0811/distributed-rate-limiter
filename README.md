@@ -53,7 +53,7 @@ Anonymous callers on `/public/**` get 20/min per IP.
 
 ```bash
 cd gateway
-./mvnw verify                      # 99 tests; Redis tests use Testcontainers
+./mvnw verify                      # 100 tests; Redis tests use Testcontainers
 cd ..
 ./scripts/cross-instance-check.sh  # against a fresh `docker compose up` stack
 ```
@@ -79,11 +79,19 @@ with a limit of 200 per hour.
 The test also asserts that every admitted request saw a different `remaining` value, so no
 two instances ever acted on the same stale count.
 
-For contrast, a one-off experiment (not part of the repo's tests) used the same 4 instances
-and 64 threads, but did the check in Java as `GET`, compare, then `SET`. It admitted
-**2,000 of 2,000** against the limit of 200, in each of 3 runs. Concurrent instances kept
-reading the same old count and overwriting each other's increments. The single Lua script
-per check is what prevents this.
+For contrast, the control test `naiveReadThenWriteFromJavaOverAdmits` runs the same load
+against a check done in Java (`GET`, compare, then `SET`) instead of in one script.
+Measured locally on 2026-12-09:
+
+| Naive GET-compare-SET | Admitted | Stored count at the end |
+|---|---|---|
+| 64 threads, 4 instances (5 runs) | **2,000 / 2,000** each run | 58 and 65 (two runs that printed it) |
+| 1 thread (sanity check) | 200 / 2,000 | 200 |
+
+With one thread the naive logic is correct. Under concurrency, instances read the same old
+count and overwrite each other's increments: 2,000 requests were admitted while the stored
+count only reached 58–65, so over 1,900 updates were lost. The test asserts over-admission and that
+the stored count lags what was admitted. A single Lua script per check is what prevents this.
 
 ### End to end through the load balancer
 

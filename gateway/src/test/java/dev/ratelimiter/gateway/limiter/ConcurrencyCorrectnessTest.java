@@ -3,6 +3,7 @@ package dev.ratelimiter.gateway.limiter;
 import dev.ratelimiter.gateway.IntegrationTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 
@@ -35,6 +37,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * algorithm, including the approximate sliding counter (whose estimate is exact while the
  * previous window is empty), must admit exactly the limit. No tolerance is needed here; the
  * counter's approximation error across windows is pinned down in its own test.
+ *
+ * <p>A control test runs the same load against a naive limiter that checks in Java (GET, compare,
+ * SET) and shows it over-admits, i.e. that this harness really does produce the race.
  */
 class ConcurrencyCorrectnessTest extends IntegrationTestSupport {
 
@@ -51,6 +56,7 @@ class ConcurrencyCorrectnessTest extends IntegrationTestSupport {
     int port;
 
     private final List<LettuceConnectionFactory> connections = new ArrayList<>();
+    private List<ReactiveStringRedisTemplate> instances;
 
     @BeforeEach
     void openInstanceConnections() {
@@ -60,6 +66,7 @@ class ConcurrencyCorrectnessTest extends IntegrationTestSupport {
             factory.start();
             connections.add(factory);
         }
+        instances = connections.stream().map(ReactiveStringRedisTemplate::new).toList();
     }
 
     @AfterEach
@@ -70,26 +77,68 @@ class ConcurrencyCorrectnessTest extends IntegrationTestSupport {
     @ParameterizedTest
     @EnumSource(Algorithm.class)
     void instancesSharingRedisAdmitExactlyTheLimit(Algorithm algorithm) throws InterruptedException {
-        List<RateLimiter> instances = connections.stream()
-                .map(ReactiveStringRedisTemplate::new)
-                .map(redis -> limiterFor(algorithm, redis))
-                .toList();
+        List<RateLimiter> limiters = instances.stream().map(redis -> limiterFor(algorithm, redis)).toList();
         LimitPolicy policy = new LimitPolicy(algorithm, LIMIT, PERIOD);
         String client = "hot-" + UUID.randomUUID();
+        Set<Long> remainingSeen = ConcurrentHashMap.newKeySet();
         avoidWindowBoundary();
 
+        int admitted = fireConcurrently(i -> {
+            Decision d = limiters.get(i % INSTANCES).tryAcquire("orders", client, policy).block();
+            if (d.allowed()) {
+                remainingSeen.add(d.remaining());
+            }
+            return d.allowed();
+        });
+
+        assertThat(admitted).as("admitted across %d instances", INSTANCES).isEqualTo((int) LIMIT);
+        // Every admission saw a different count: no two instances ever read the same state
+        // and both acted on it (a lost update would repeat a "remaining" value).
+        assertThat(remainingSeen).isEqualTo(LongStream.range(0, LIMIT).boxed().collect(Collectors.toSet()));
+    }
+
+    /**
+     * Control: the same load against a check done in Java instead of in one script. Between one
+     * instance's GET and its SET, other instances read the same count, so increments overwrite
+     * each other and the count climbs far slower than requests are admitted.
+     */
+    @Test
+    void naiveReadThenWriteFromJavaOverAdmits() throws InterruptedException {
+        String key = "naive:" + UUID.randomUUID();
+
+        int admitted = fireConcurrently(i -> {
+            ReactiveStringRedisTemplate redis = instances.get(i % INSTANCES);
+            String value = redis.opsForValue().get(key).block();
+            long count = value == null ? 0 : Long.parseLong(value);
+            if (count >= LIMIT) {
+                return false;
+            }
+            redis.opsForValue().set(key, Long.toString(count + 1)).block();
+            return true;
+        });
+
+        String finalCount = redis.opsForValue().get(key).block();
+        System.out.printf("Naive GET-compare-SET admitted %d of %d requests (limit %d); stored count ended at %s%n",
+                admitted, REQUESTS, LIMIT, finalCount);
+        assertThat(admitted).as("read-then-write races between instances").isGreaterThan((int) LIMIT);
+        // The stored count lags far behind what was admitted: those are the lost updates.
+        assertThat(Long.parseLong(finalCount)).isLessThan(admitted);
+    }
+
+    /**
+     * Runs {@code REQUESTS} requests on {@code THREADS} threads, all released at once, and returns
+     * how many were admitted. The predicate gets the request index and returns whether it was admitted.
+     */
+    private int fireConcurrently(IntPredicate request) throws InterruptedException {
         AtomicInteger admitted = new AtomicInteger();
-        Set<Long> remainingSeen = ConcurrentHashMap.newKeySet();
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         for (int i = 0; i < REQUESTS; i++) {
-            RateLimiter instance = instances.get(i % INSTANCES);
+            int index = i;
             pool.submit(() -> {
                 start.await();
-                Decision d = instance.tryAcquire("orders", client, policy).block();
-                if (d.allowed()) {
+                if (request.test(index)) {
                     admitted.incrementAndGet();
-                    remainingSeen.add(d.remaining());
                 }
                 return null;
             });
@@ -97,11 +146,7 @@ class ConcurrencyCorrectnessTest extends IntegrationTestSupport {
         start.countDown(); // release all threads at once
         pool.shutdown();
         assertThat(pool.awaitTermination(60, TimeUnit.SECONDS)).as("finished in time").isTrue();
-
-        assertThat(admitted.get()).as("admitted across %d instances", INSTANCES).isEqualTo((int) LIMIT);
-        // Every admission saw a different count: no two instances ever read the same state
-        // and both acted on it (a lost update would repeat a "remaining" value).
-        assertThat(remainingSeen).isEqualTo(LongStream.range(0, LIMIT).boxed().collect(Collectors.toSet()));
+        return admitted.get();
     }
 
     private static RateLimiter limiterFor(Algorithm algorithm, ReactiveStringRedisTemplate redis) {
