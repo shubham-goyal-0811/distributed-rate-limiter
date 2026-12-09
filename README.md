@@ -60,8 +60,9 @@ cd ..
 
 ## Results so far
 
-These are correctness results. Latency and throughput numbers will come from the k6
-benchmarks in a later milestone; none are claimed here.
+Mostly correctness results, plus an indicative latency for a single rate check (last
+section). Gateway-level latency and throughput under load will come from the k6 benchmarks
+in a later milestone.
 
 ### Instances sharing Redis admit exactly the limit
 
@@ -122,3 +123,40 @@ Pinned down by tests with a limit of 5 per 2 s window, aligned to Redis' clock:
 
 The fixed window's 2x burst at a boundary and the sliding counter's approximation are
 known trade-offs, kept visible as tests rather than hidden.
+
+### Time taken by one rate check (indicative)
+
+`CheckLatencyBenchmark` (opt-in, not part of the normal build) times one rate check from
+Java: the call through Lettuce, the network hop to Redis, the Lua script, and the reply
+mapped to a decision. A plain Redis `PING` over the same connection is the baseline for
+the network round trip alone. 5,000 warm-up calls, then 20,000 measured sequential calls
+per row, all on the allowed path.
+
+```bash
+cd gateway
+./mvnw test -Dtest=CheckLatencyBenchmark -Dbenchmark=true
+```
+
+Measured on 2026-12-09: AMD Ryzen 5 5600H, 14 GB RAM, Windows 11, Redis 7.4 in Docker
+Desktop (Testcontainers), JVM on the host. Ranges are across 3 runs, in microseconds:
+
+| Operation | p50 | p90 | p99 | p99.9 |
+|---|---|---|---|---|
+| Redis `PING` (network round trip only) | 493–506 | 548–578 | 709–774 | 1,103–1,254 |
+| Token bucket check | 644–645 | 715–717 | 911–924 | 1,360–1,473 |
+| Fixed window check | 643–649 | 716–728 | 889–987 | 1,380–1,450 |
+| Sliding window log check | 648–659 | 718–759 | 902–992 | 1,346–1,540 |
+| Sliding window counter check | 642–652 | 714–735 | 883–958 | 1,284–1,510 |
+
+How to read this:
+
+- **The round trip dominates.** A check costs about 0.65 ms at the median here, and about
+  0.5 ms of that is the bare round trip to Redis. Redis in Docker Desktop on Windows sits
+  behind a VM network hop, so this round trip is larger than you'd typically see with
+  Redis on the same network as the gateway. Your figure will be roughly your own Redis round
+  trip plus the difference shown here.
+- **The script itself adds about 0.15 ms at the median**, including argument encoding and
+  reply decoding. The four algorithms are within run-to-run noise of each other.
+- **Not measured here:** latency under concurrent load, and what the gateway adds to a full
+  HTTP request with vs. without the limiter. Those come from the k6 benchmarks in a later
+  milestone.
