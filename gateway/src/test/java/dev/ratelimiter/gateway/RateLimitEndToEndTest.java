@@ -1,6 +1,8 @@
 package dev.ratelimiter.gateway;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -100,6 +102,24 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
         anonymous("203.0.113.7").expectStatus().isOk();
 
         assertThat(redis.hasKey("rl:{public:ip:203.0.113.7}:tb").block()).isTrue();
+    }
+
+    // --- algorithm selection: each demo route is configured with a different algorithm ---
+
+    @ParameterizedTest
+    @CsvSource({
+            "/anything,                 upstream,        tb",
+            "/fixed-window/orders,      fixed-window,    fw",
+            "/sliding-log/orders,       sliding-log,     swl",
+            "/sliding-counter/orders,   sliding-counter, swc",
+    })
+    void eachRouteUsesItsConfiguredAlgorithm(String path, String routeId, String keySuffix) {
+        client.get().uri(path).header("X-API-Key", "paid-demo-key").exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals("RateLimit-Limit", "1000")
+                .expectHeader().valueEquals("RateLimit-Remaining", "999");
+
+        assertThat(redis.hasKey("rl:{" + routeId + ":key:demo-paid}:" + keySuffix).block()).isTrue();
     }
 
     private WebTestClient.ResponseSpec anonymous(String forwardedFor) {

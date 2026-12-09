@@ -24,6 +24,25 @@ spring:
                 - Path=/public/**
               filters:
                 - RateLimit
+            # One demo route per algorithm, for side-by-side comparison and benchmarks.
+            - id: fixed-window
+              uri: ${UPSTREAM_URI:http://localhost:8081}
+              predicates:
+                - Path=/fixed-window/**
+              filters:
+                - RateLimit
+            - id: sliding-log
+              uri: ${UPSTREAM_URI:http://localhost:8081}
+              predicates:
+                - Path=/sliding-log/**
+              filters:
+                - RateLimit
+            - id: sliding-counter
+              uri: ${UPSTREAM_URI:http://localhost:8081}
+              predicates:
+                - Path=/sliding-counter/**
+              filters:
+                - RateLimit
             - id: upstream
               uri: ${UPSTREAM_URI:http://localhost:8081}
               predicates:
@@ -47,10 +66,17 @@ ratelimiter:
   # unreachable except through those proxies.
   trusted-proxies: ${TRUSTED_PROXIES:0}
   # Per-route overrides, keyed by route id. Omitted fields fall back to the defaults above.
-  # identity: API_KEY (default) | IP | API_KEY_OR_IP
+  # identity:  API_KEY (default) | IP | API_KEY_OR_IP
+  # algorithm: TOKEN_BUCKET (default) | FIXED_WINDOW | SLIDING_WINDOW_LOG | SLIDING_WINDOW_COUNTER
   routes:
     public:
       identity: API_KEY_OR_IP
+    fixed-window:
+      algorithm: FIXED_WINDOW
+    sliding-log:
+      algorithm: SLIDING_WINDOW_LOG
+    sliding-counter:
+      algorithm: SLIDING_WINDOW_COUNTER
     upstream:
       algorithm: TOKEN_BUCKET
       identity: API_KEY
