@@ -115,6 +115,12 @@ not 429: the caller didn't exceed anything, the limiter can't tell.
   failed, the breaker opens and checks skip Redis for 5 s, so during an outage requests get the
   fallback at once instead of each waiting out the timeout. Then 5 trial calls decide whether
   to close it. Each instance has its own breaker.
+- **Warm-up before ready.** The first rate check in a fresh JVM is slow (class loading, cold
+  Lettuce and Reactor code paths, a NOSCRIPT round trip on a fresh Redis): 42–63 ms per gateway
+  on the 4-instance stack, measured locally on 2026-12-10, well over the 20 ms timeout. A real
+  request would get its route's failure mode, e.g. a 503 on a `FAIL_CLOSED` route. So each
+  instance runs every limiter 100 times (`ratelimiter.warm-up.checks`) before it reports
+  ready, through a throwaway guard with a 2 s timeout that can't trip the real breaker.
 - **No replay.** Lettuce normally buffers commands while it reconnects and sends them later.
   Here it rejects them, so a burst of stale checks is never replayed into Redis afterwards. It
   retries the connection at least every second, so recovery doesn't wait on a long backoff.
@@ -133,7 +139,7 @@ not 429: the caller didn't exceed anything, the limiter can't tell.
 
 ```bash
 cd gateway
-./mvnw verify                      # 151 tests; Redis tests use Testcontainers
+./mvnw verify                      # 156 tests; Redis tests use Testcontainers
 cd ..
 ./scripts/cross-instance-check.sh  # against a fresh `docker compose up` stack
 ./scripts/dynamic-config-check.sh  # same stack: an override set on one instance applies on all
@@ -204,6 +210,10 @@ slow") in the request path, same setup:
 | sliding window log | 100 | 200 | 10.2 s | 100–117 |
 | sliding window counter | 100 | 200 | 8.3 s | 100–114 |
 
+Re-run again after adding the startup warm-up: 114 / 100 / 100 / 100 admitted (allowed ranges
+100–116, 100–115, 100–116, 100–115; bursts 8.9–9.1 s). The script now also fails if any
+response was decided by a fallback instead of Redis; there were none.
+
 No circuit breaker changed state during these bursts (none logged a transition), so every
 one of these requests was decided by Redis, not by a fallback.
 
@@ -230,13 +240,13 @@ message was lost.
 
 `scripts/chaos-check.sh` (runs in CI) kills the Redis container under the 4-instance stack,
 checks each failure mode through nginx, then starts Redis again.
-Measured locally on 2026-12-10 (same setup as above), 4 runs on a freshly started stack:
+Measured locally on 2026-12-10 (same setup as above), 5 runs on a freshly started stack:
 
-| While Redis is down | Result (each of the 4 runs) | p99 per request |
+| While Redis is down | Result (each of the 5 runs) | p99 per request |
 |---|---|---|
 | `FAIL_OPEN` (`/sliding-log`), 40 requests | 40 forwarded, all marked `FAIL_OPEN` | 9–11 ms |
 | `FAIL_CLOSED` (`/fixed-window`), 40 requests | 40 × `503`, all marked `FAIL_CLOSED` | 6–8 ms |
-| `LOCAL_FALLBACK` (`/sliding-counter`), 200 concurrent | 108 admitted: 27 per instance, 92 × `429` | 9–11 ms |
+| `LOCAL_FALLBACK` (`/sliding-counter`), 200 concurrent | 108 admitted: 27 per instance, 92 × `429` | 9–13 ms |
 
 `LOCAL_FALLBACK` admitted 25 per instance (100 / 4) plus about 2 tokens each refilled during
 the ~5 s burst; the check allows 90 up to 100 plus that refill. The p99s are `curl`'s total
@@ -244,10 +254,11 @@ time from a shell, so they include process start-up; they show no request waited
 timeout, not what the gateway adds.
 
 After Redis was started again, all 4 instances were back on Redis decisions after 0.5–1.6 s
-across those 4 runs. In the 3 runs where it was checked, every instance's circuit breaker
-went `OPEN → HALF_OPEN → CLOSED` (the script now checks this on every run). One more
-run, on a stack that had already been through an outage, took 4.5 s. Recovery time depends on
-when the breaker's 5 s open wait ends relative to Redis coming back, so it varies from run to run.
+in 4 of those runs and 5.0 s in the fifth. In the 4 runs where it was checked, every
+instance's circuit breaker went `OPEN → HALF_OPEN → CLOSED` (the script now checks this on
+every run). One more run, on a stack that had already been through an outage, took 4.5 s.
+Recovery time depends on when the breaker's 5 s open wait ends relative to Redis coming back,
+so it varies from run to run.
 
 `RedisOutageTest` (runs in CI) covers the other kind of outage: Redis paused (`docker pause`),
 so the connection stays up but nothing answers and every check runs into the timeout. It
