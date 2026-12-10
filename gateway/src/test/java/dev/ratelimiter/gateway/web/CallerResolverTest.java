@@ -25,7 +25,7 @@ class CallerResolverTest {
     @Test
     void apiKeyModeUsesKnownKey() {
         assertThat(resolver(0).resolve(exchange("k1"), IdentityMode.API_KEY))
-                .contains(new Caller("key:alice", Tier.PAID));
+                .contains(Caller.client("alice", Tier.PAID));
     }
 
     @Test
@@ -37,15 +37,15 @@ class CallerResolverTest {
     @Test
     void ipModeIgnoresApiKeyAndUsesAnonymousTier() {
         assertThat(resolver(0).resolve(exchange("k1"), IdentityMode.IP))
-                .contains(new Caller("ip:" + SOCKET_IP, Tier.ANONYMOUS));
+                .contains(Caller.ip(SOCKET_IP));
     }
 
     @Test
     void keyOrIpModeFallsBackToIpWithoutKey() {
         assertThat(resolver(0).resolve(exchange(null), IdentityMode.API_KEY_OR_IP))
-                .contains(new Caller("ip:" + SOCKET_IP, Tier.ANONYMOUS));
+                .contains(Caller.ip(SOCKET_IP));
         assertThat(resolver(0).resolve(exchange("k1"), IdentityMode.API_KEY_OR_IP))
-                .contains(new Caller("key:alice", Tier.PAID));
+                .contains(Caller.client("alice", Tier.PAID));
     }
 
     @Test

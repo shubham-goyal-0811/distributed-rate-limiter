@@ -53,7 +53,7 @@ public class RateLimitGatewayFilterFactory extends AbstractGatewayFilterFactory<
                                 + CallerResolver.API_KEY_HEADER + "\"}");
             }
 
-            LimitPolicy policy = policies.resolve(routeId, caller.tier());
+            LimitPolicy policy = policies.resolve(routeId, caller.clientId(), caller.tier());
             RateLimiter limiter = limiters.get(policy.algorithm());
             if (limiter == null) {
                 return Mono.error(new IllegalStateException("No limiter for algorithm " + policy.algorithm()));
