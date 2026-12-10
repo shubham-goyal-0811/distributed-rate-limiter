@@ -12,10 +12,8 @@ spring:
     gateway:
       server:
         webflux:
-          # Tag every response with the instance that served it, so load-balancer
-          # distribution (and later, cross-instance limit correctness) is observable.
-          default-filters:
-            - AddResponseHeader=X-Gateway-Instance, ${HOSTNAME:local}
+          # X-Gateway-Instance (which instance served a response) is set by InstanceHeaderFilter,
+          # not AddResponseHeader here: that filter skips responses the gateway writes itself (429).
           # Order matters: first matching route wins, so specific paths go before the catch-all.
           routes:
             - id: public

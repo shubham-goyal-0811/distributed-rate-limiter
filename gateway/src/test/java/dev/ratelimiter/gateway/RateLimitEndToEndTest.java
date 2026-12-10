@@ -28,7 +28,8 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
     @Test
     void unknownApiKeyIs401() {
         client.get().uri("/anything").header("X-API-Key", "nope").exchange()
-                .expectStatus().isUnauthorized();
+                .expectStatus().isUnauthorized()
+                .expectHeader().exists("X-Gateway-Instance");
     }
 
     @Test
@@ -51,6 +52,7 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
         client.get().uri("/anything").header("X-API-Key", FREE_KEY).exchange()
                 .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
                 .expectHeader().valueEquals("RateLimit-Remaining", "0")
+                .expectHeader().exists("X-Gateway-Instance")
                 .expectHeader().exists("Retry-After")
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("rate_limited")
