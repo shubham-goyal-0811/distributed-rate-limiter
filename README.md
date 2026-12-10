@@ -31,7 +31,7 @@ gateway/              Spring Cloud Gateway app (Java 21, Maven)
 deploy/nginx-lb/      nginx load balancer in front of the gateway instances
 deploy/upstream/      mock upstream (nginx returning a fixed response)
 docker-compose.yml    full local environment: 4 gateway instances, nginx, Redis, upstream
-scripts/              smoke test, cross-instance and dynamic-config checks, (later) benchmarks
+scripts/              smoke test, cross-instance, dynamic-config and chaos checks, (later) benchmarks
 .github/workflows/    CI
 ```
 
@@ -142,9 +142,9 @@ cd ..
 
 ## Results so far
 
-Mostly correctness results, plus an indicative latency for a single rate check (last
-section). Gateway-level latency and throughput under load will come from the k6 benchmarks
-in a later milestone.
+Correctness results, behaviour with Redis down, and an indicative latency for a single rate
+check (last section). Gateway-level latency and throughput under load will come from the k6
+benchmarks in a later milestone.
 
 ### Instances sharing Redis admit exactly the limit
 
@@ -194,6 +194,19 @@ it refills continuously at 100/min, which adds about 14 tokens over an 8.5 s bur
 a shared counter, 4 instances would admit up to 400. The burst duration is dominated by
 starting 300 `curl` processes from a shell, so it is not a latency measurement.
 
+Re-run on 2026-12-10 with the 20 ms timeout and circuit breaker (see "When Redis is down or
+slow") in the request path, same setup:
+
+| Route | 200 | 429 | Burst duration | Allowed range |
+|---|---|---|---|---|
+| token bucket (`/anything`) | 114 | 186 | 8.8 s | 100–115 |
+| fixed window | 100 | 200 | 12.0 s | 100–120 |
+| sliding window log | 100 | 200 | 10.2 s | 100–117 |
+| sliding window counter | 100 | 200 | 8.3 s | 100–114 |
+
+No circuit breaker changed state during these bursts (none logged a transition), so every
+one of these requests was decided by Redis, not by a fallback.
+
 ### A limit change reaches every instance
 
 `scripts/dynamic-config-check.sh` (runs in CI) sets an override of 20/min for one client
@@ -217,9 +230,9 @@ message was lost.
 
 `scripts/chaos-check.sh` (runs in CI) kills the Redis container under the 4-instance stack,
 checks each failure mode through nginx, then starts Redis again.
-Measured locally on 2026-12-10 (same setup as above), 3 runs on a freshly started stack:
+Measured locally on 2026-12-10 (same setup as above), 4 runs on a freshly started stack:
 
-| While Redis is down | Result (each of the 3 runs) | p99 per request |
+| While Redis is down | Result (each of the 4 runs) | p99 per request |
 |---|---|---|
 | `FAIL_OPEN` (`/sliding-log`), 40 requests | 40 forwarded, all marked `FAIL_OPEN` | 9–11 ms |
 | `FAIL_CLOSED` (`/fixed-window`), 40 requests | 40 × `503`, all marked `FAIL_CLOSED` | 6–8 ms |
@@ -231,7 +244,7 @@ time from a shell, so they include process start-up; they show no request waited
 timeout, not what the gateway adds.
 
 After Redis was started again, all 4 instances were back on Redis decisions after 0.5–1.6 s
-across those 3 runs. In the 2 runs where it was checked, every instance's circuit breaker
+across those 4 runs. In the 3 runs where it was checked, every instance's circuit breaker
 went `OPEN → HALF_OPEN → CLOSED` (the script now checks this on every run). One more
 run, on a stack that had already been through an outage, took 4.5 s. Recovery time depends on
 when the breaker's 5 s open wait ends relative to Redis coming back, so it varies from run to run.
