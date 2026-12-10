@@ -72,26 +72,64 @@ ratelimiter:
   overrides:
     resync-interval: 30s
   # Per-route overrides, keyed by route id. Omitted fields fall back to the defaults above.
-  # identity:  API_KEY (default) | IP | API_KEY_OR_IP
-  # algorithm: TOKEN_BUCKET (default) | FIXED_WINDOW | SLIDING_WINDOW_LOG | SLIDING_WINDOW_COUNTER
+  # identity:     API_KEY (default) | IP | API_KEY_OR_IP
+  # algorithm:    TOKEN_BUCKET (default) | FIXED_WINDOW | SLIDING_WINDOW_LOG | SLIDING_WINDOW_COUNTER
+  # failure-mode: when Redis can't answer: FAIL_OPEN (default, allow) | FAIL_CLOSED (503) |
+  #               LOCAL_FALLBACK (in-memory limit / fallback.instances on each instance)
+  # The demo routes use different failure modes so an outage shows all three side by side.
   routes:
     public:
       identity: API_KEY_OR_IP
+      failure-mode: LOCAL_FALLBACK
     fixed-window:
       algorithm: FIXED_WINDOW
+      failure-mode: FAIL_CLOSED
     sliding-log:
       algorithm: SLIDING_WINDOW_LOG
+      failure-mode: FAIL_OPEN
     sliding-counter:
       algorithm: SLIDING_WINDOW_COUNTER
+      failure-mode: LOCAL_FALLBACK
     upstream:
       algorithm: TOKEN_BUCKET
       identity: API_KEY
+      failure-mode: LOCAL_FALLBACK
+  # LOCAL_FALLBACK splits each limit across this many instances (compose sets 4).
+  fallback:
+    instances: ${GATEWAY_INSTANCES:1}
+  # Checks per algorithm run at startup, before the instance reports ready, so the slow first
+  # checks of a fresh JVM don't hit the Redis timeout on real requests. 0 = off.
+  warm-up:
+    checks: 100
+
+# Every Redis rate check runs under this timeout, inside this circuit breaker (RedisGuard).
+resilience4j:
+  timelimiter:
+    instances:
+      redis:
+        # A check normally takes well under 1 ms of Redis time plus the network round trip.
+        # Past this, waiting costs the caller more than a fallback answer does.
+        timeout-duration: 20ms
+  circuitbreaker:
+    instances:
+      redis:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 50
+        # Open once at least 20 of the last 50 calls were made and half of them failed
+        # (errors and timeouts both count).
+        minimum-number-of-calls: 20
+        failure-rate-threshold: 50
+        # Then skip Redis for 5 s, and let 5 trial calls through to decide whether to close.
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 5
+        # Readiness must not depend on Redis: serving without it is the failure mode's call.
+        register-health-indicator: false
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,circuitbreakers
   endpoint:
     health:
       # Expose /actuator/health/liveness and /readiness outside Kubernetes too.

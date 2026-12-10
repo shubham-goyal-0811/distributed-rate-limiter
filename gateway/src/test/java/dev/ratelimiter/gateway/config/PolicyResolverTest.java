@@ -4,6 +4,7 @@ import dev.ratelimiter.gateway.config.RateLimiterProperties.Client;
 import dev.ratelimiter.gateway.config.RateLimiterProperties.Limit;
 import dev.ratelimiter.gateway.config.RateLimiterProperties.RoutePolicy;
 import dev.ratelimiter.gateway.limiter.Algorithm;
+import dev.ratelimiter.gateway.limiter.FailureMode;
 import dev.ratelimiter.gateway.limiter.LimitPolicy;
 import dev.ratelimiter.gateway.limiter.Tier;
 import org.junit.jupiter.api.Test;
@@ -33,7 +34,7 @@ class PolicyResolverTest {
     @Test
     void routeTierOverrideWinsOverTierDefault() {
         PolicyResolver resolver = resolver(Map.of("search",
-                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
+                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))), null)));
 
         assertThat(resolver.resolve("search", Tier.FREE))
                 .isEqualTo(new LimitPolicy(Algorithm.TOKEN_BUCKET, 10, Duration.ofSeconds(30)));
@@ -42,24 +43,32 @@ class PolicyResolverTest {
     @Test
     void tierWithoutRouteOverrideFallsBackToDefaultOnOverriddenRoute() {
         PolicyResolver resolver = resolver(Map.of("search",
-                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))))));
+                new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))), null)));
 
         assertThat(resolver.resolve("search", Tier.PAID).limit()).isEqualTo(1000);
     }
 
     @Test
     void routeAlgorithmIsUsed() {
-        PolicyResolver resolver = resolver(Map.of("search", new RoutePolicy(Algorithm.TOKEN_BUCKET, null, null)));
+        PolicyResolver resolver = resolver(Map.of("search", new RoutePolicy(Algorithm.TOKEN_BUCKET, null, null, null)));
 
         assertThat(resolver.resolve("search", Tier.FREE).algorithm()).isEqualTo(Algorithm.TOKEN_BUCKET);
     }
 
     @Test
     void identityDefaultsToApiKeyAndRouteCanOverride() {
-        PolicyResolver resolver = resolver(Map.of("public", new RoutePolicy(null, IdentityMode.IP, null)));
+        PolicyResolver resolver = resolver(Map.of("public", new RoutePolicy(null, IdentityMode.IP, null, null)));
 
         assertThat(resolver.identityFor("orders")).isEqualTo(IdentityMode.API_KEY);
         assertThat(resolver.identityFor("public")).isEqualTo(IdentityMode.IP);
+    }
+
+    @Test
+    void failureModeDefaultsToFailOpenAndRouteCanOverride() {
+        PolicyResolver resolver = resolver(Map.of("payments", new RoutePolicy(null, null, null, FailureMode.FAIL_CLOSED)));
+
+        assertThat(resolver.failureModeFor("orders")).isEqualTo(FailureMode.FAIL_OPEN);
+        assertThat(resolver.failureModeFor("payments")).isEqualTo(FailureMode.FAIL_CLOSED);
     }
 
     @Test
@@ -85,7 +94,7 @@ class PolicyResolverTest {
     // --- dynamic overrides (Redis), most specific first ---
 
     private static final Map<String, RoutePolicy> YML_SEARCH_FREE_10 = Map.of("search",
-            new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30)))));
+            new RoutePolicy(null, null, Map.of(Tier.FREE, new Limit(10, Duration.ofSeconds(30))), null));
 
     @Test
     void redisRouteTierOverrideWinsOverYmlRouteOverride() {
@@ -131,7 +140,7 @@ class PolicyResolverTest {
     @Test
     void overrideChangesLimitButNeverTheRouteAlgorithm() {
         PolicyResolver resolver = resolver(
-                Map.of("search", new RoutePolicy(Algorithm.SLIDING_WINDOW_LOG, null, null)),
+                Map.of("search", new RoutePolicy(Algorithm.SLIDING_WINDOW_LOG, null, null, null)),
                 Map.of(LimitOverrides.clientScope("alice"), new Limit(5, Duration.ofSeconds(1))));
 
         assertThat(resolver.resolve("search", "alice", Tier.FREE))

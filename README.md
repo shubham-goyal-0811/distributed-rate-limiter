@@ -19,6 +19,9 @@ enforcing per-client, per-route limits consistently across N stateless gateway i
 - Limits changeable at runtime through `/admin/limits`, with no restart: per client, per
   client and route, or per route and tier. Stored in Redis, pushed to every instance by
   pub/sub (details below).
+- A chosen behaviour per route when Redis is down or slow: fail open, fail closed, or an
+  in-memory limit per instance. Every check has a 20 ms timeout inside a circuit breaker
+  (details below).
 
 ## Layout
 
@@ -28,7 +31,7 @@ gateway/              Spring Cloud Gateway app (Java 21, Maven)
 deploy/nginx-lb/      nginx load balancer in front of the gateway instances
 deploy/upstream/      mock upstream (nginx returning a fixed response)
 docker-compose.yml    full local environment: 4 gateway instances, nginx, Redis, upstream
-scripts/              smoke test, cross-instance and dynamic-config checks, (later) benchmarks
+scripts/              smoke test, cross-instance, dynamic-config and chaos checks, (later) benchmarks
 .github/workflows/    CI
 ```
 
@@ -41,13 +44,13 @@ curl -i -H "X-API-Key: free-demo-key" http://localhost:8080/anything
 
 The `X-Gateway-Instance` response header shows which gateway instance served the request.
 
-| Path | Algorithm | Identity |
-|---|---|---|
-| `/public/**` | token bucket | API key if sent, otherwise client IP |
-| `/fixed-window/**` | fixed window | API key |
-| `/sliding-log/**` | sliding window log | API key |
-| `/sliding-counter/**` | sliding window counter | API key |
-| everything else | token bucket | API key |
+| Path | Algorithm | Identity | If Redis is down |
+|---|---|---|---|
+| `/public/**` | token bucket | API key if sent, otherwise client IP | local fallback |
+| `/fixed-window/**` | fixed window | API key | fail closed |
+| `/sliding-log/**` | sliding window log | API key | fail open |
+| `/sliding-counter/**` | sliding window counter | API key | local fallback |
+| everything else | token bucket | API key | local fallback |
 
 Demo keys: `free-demo-key` (FREE, 100/min), `paid-demo-key` (PAID, 1000/min).
 Anonymous callers on `/public/**` get 20/min per IP.
@@ -93,21 +96,61 @@ How a change reaches every instance:
 The admin API needs `X-Admin-Token` (`ADMIN_TOKEN`). With no token configured it is disabled
 (403), so a deployment that forgets one is closed rather than open.
 
+## When Redis is down or slow
+
+Every rate check runs under a 20 ms timeout (Resilience4j `TimeLimiter`) inside a circuit
+breaker. When a check errors, times out, or the breaker is open, the route's failure mode
+answers instead (`ratelimiter.routes.<id>.failure-mode`):
+
+| Failure mode | Response | Use it when |
+|---|---|---|
+| `FAIL_OPEN` (default) | forwarded, no `RateLimit-*` headers | an outage of the limiter must not become an outage of the API |
+| `FAIL_CLOSED` | `503` with `Retry-After` | unlimited traffic is worse than none (e.g. an expensive or abusable endpoint) |
+| `LOCAL_FALLBACK` | an in-memory token bucket on each instance at limit / N, with its own headers and `429` | you want to keep limiting, approximately |
+
+Responses decided this way carry `X-RateLimit-Fallback: <mode>`. `FAIL_CLOSED` answers 503,
+not 429: the caller didn't exceed anything, the limiter can't tell.
+
+- **Circuit breaker.** Once at least 20 of the last 50 calls were made and half of them
+  failed, the breaker opens and checks skip Redis for 5 s, so during an outage requests get the
+  fallback at once instead of each waiting out the timeout. Then 5 trial calls decide whether
+  to close it. Each instance has its own breaker.
+- **Warm-up before ready.** The first rate check in a fresh JVM is slow (class loading, cold
+  Lettuce and Reactor code paths, a NOSCRIPT round trip on a fresh Redis): 42–63 ms per gateway
+  on the 4-instance stack, measured locally on 2026-12-10, well over the 20 ms timeout. A real
+  request would get its route's failure mode, e.g. a 503 on a `FAIL_CLOSED` route. So each
+  instance runs every limiter 100 times (`ratelimiter.warm-up.checks`) before it reports
+  ready, through a throwaway guard with a 2 s timeout that can't trip the real breaker.
+- **No replay.** Lettuce normally buffers commands while it reconnects and sends them later.
+  Here it rejects them, so a burst of stale checks is never replayed into Redis afterwards. It
+  retries the connection at least every second, so recovery doesn't wait on a long backoff.
+- **`LOCAL_FALLBACK` is an approximation.** N is `ratelimiter.fallback.instances` (compose
+  sets 4). The fleet stays near the real limit only if the load balancer spreads each caller
+  evenly; each instance starts with a full bucket when the outage begins. The in-memory map is
+  bounded: refilled buckets are swept, and past 100,000 buckets new callers are rejected.
+- **A timed-out check may still run in Redis** after the gateway stopped waiting, using up
+  quota the caller didn't get. That errs toward rejecting more, never toward admitting more.
+- Readiness does not depend on Redis: whether to serve without it is the failure mode's call.
+- This stack runs Redis without persistence, so a restarted Redis comes back empty: counters
+  reset, and overrides set through `/admin/limits` are gone. In production that calls for
+  persistence (AOF) or a replica.
+
 ## Build and test
 
 ```bash
 cd gateway
-./mvnw verify                      # 126 tests; Redis tests use Testcontainers
+./mvnw verify                      # 156 tests; Redis tests use Testcontainers
 cd ..
 ./scripts/cross-instance-check.sh  # against a fresh `docker compose up` stack
 ./scripts/dynamic-config-check.sh  # same stack: an override set on one instance applies on all
+./scripts/chaos-check.sh           # same stack: kills and restarts Redis
 ```
 
 ## Results so far
 
-Mostly correctness results, plus an indicative latency for a single rate check (last
-section). Gateway-level latency and throughput under load will come from the k6 benchmarks
-in a later milestone.
+Correctness results, behaviour with Redis down, and an indicative latency for a single rate
+check (last section). Gateway-level latency and throughput under load will come from the k6
+benchmarks in a later milestone.
 
 ### Instances sharing Redis admit exactly the limit
 
@@ -157,6 +200,23 @@ it refills continuously at 100/min, which adds about 14 tokens over an 8.5 s bur
 a shared counter, 4 instances would admit up to 400. The burst duration is dominated by
 starting 300 `curl` processes from a shell, so it is not a latency measurement.
 
+Re-run on 2026-12-10 with the 20 ms timeout and circuit breaker (see "When Redis is down or
+slow") in the request path, same setup:
+
+| Route | 200 | 429 | Burst duration | Allowed range |
+|---|---|---|---|---|
+| token bucket (`/anything`) | 114 | 186 | 8.8 s | 100–115 |
+| fixed window | 100 | 200 | 12.0 s | 100–120 |
+| sliding window log | 100 | 200 | 10.2 s | 100–117 |
+| sliding window counter | 100 | 200 | 8.3 s | 100–114 |
+
+Re-run again after adding the startup warm-up: 114 / 100 / 100 / 100 admitted (allowed ranges
+100–116, 100–115, 100–116, 100–115; bursts 8.9–9.1 s). The script now also fails if any
+response was decided by a fallback instead of Redis; there were none.
+
+No circuit breaker changed state during these bursts (none logged a transition), so every
+one of these requests was decided by Redis, not by a fallback.
+
 ### A limit change reaches every instance
 
 `scripts/dynamic-config-check.sh` (runs in CI) sets an override of 20/min for one client
@@ -175,6 +235,35 @@ The periodic resync is 30 s, so the change could only have arrived within the 1 
 pub/sub. `OverrideSyncTest` checks the same thing between two instances in-process, with the
 resync set to one hour, and separately checks that the resync alone picks up a change whose
 message was lost.
+
+### Redis killed and restarted
+
+`scripts/chaos-check.sh` (runs in CI) kills the Redis container under the 4-instance stack,
+checks each failure mode through nginx, then starts Redis again.
+Measured locally on 2026-12-10 (same setup as above), 5 runs on a freshly started stack:
+
+| While Redis is down | Result (each of the 5 runs) | p99 per request |
+|---|---|---|
+| `FAIL_OPEN` (`/sliding-log`), 40 requests | 40 forwarded, all marked `FAIL_OPEN` | 9–11 ms |
+| `FAIL_CLOSED` (`/fixed-window`), 40 requests | 40 × `503`, all marked `FAIL_CLOSED` | 6–8 ms |
+| `LOCAL_FALLBACK` (`/sliding-counter`), 200 concurrent | 108 admitted: 27 per instance, 92 × `429` | 9–13 ms |
+
+`LOCAL_FALLBACK` admitted 25 per instance (100 / 4) plus about 2 tokens each refilled during
+the ~5 s burst; the check allows 90 up to 100 plus that refill. The p99s are `curl`'s total
+time from a shell, so they include process start-up; they show no request waited for a
+timeout, not what the gateway adds.
+
+After Redis was started again, all 4 instances were back on Redis decisions after 0.5–1.6 s
+in 4 of those runs and 5.0 s in the fifth. In the 4 runs where it was checked, every
+instance's circuit breaker went `OPEN → HALF_OPEN → CLOSED` (the script now checks this on
+every run). One more run, on a stack that had already been through an outage, took 4.5 s.
+Recovery time depends on when the breaker's 5 s open wait ends relative to Redis coming back,
+so it varies from run to run.
+
+`RedisOutageTest` (runs in CI) covers the other kind of outage: Redis paused (`docker pause`),
+so the connection stays up but nothing answers and every check runs into the timeout. It
+checks each failure mode, that the breaker opens and then answers without waiting for the
+timeout, and that it closes again once Redis resumes.
 
 ### Algorithm behaviour at window boundaries
 
