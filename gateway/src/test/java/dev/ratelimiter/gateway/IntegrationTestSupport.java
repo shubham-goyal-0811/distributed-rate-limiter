@@ -35,8 +35,11 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
         "ratelimiter.routes.public.tiers.ANONYMOUS.period=1m",
         // As if behind one proxy (nginx), so tests can set the client IP via X-Forwarded-For.
         "ratelimiter.trusted-proxies=1",
+        "ratelimiter.admin.token=" + IntegrationTestSupport.ADMIN_TOKEN,
 })
 public abstract class IntegrationTestSupport {
+
+    protected static final String ADMIN_TOKEN = "test-admin-token";
 
     static final GenericContainer<?> REDIS =
             new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine")).withExposedPorts(6379);

@@ -65,6 +65,14 @@ ratelimiter:
   # header (safe default). Compose sets 1 for nginx. Only correct if the gateway is
   # unreachable except through those proxies.
   trusted-proxies: ${TRUSTED_PROXIES:0}
+  # Shared secret for /admin/** (sent as X-Admin-Token). Empty = admin API disabled (403).
+  admin:
+    token: ${ADMIN_TOKEN:}
+  # Limit overrides set through /admin/limits live in Redis and reach every instance by
+  # pub/sub. Pub/sub drops messages sent while an instance is disconnected, so each instance
+  # also reloads on this interval: the longest a missed change can go unseen.
+  overrides:
+    resync-interval: 30s
   # Per-route overrides, keyed by route id. Omitted fields fall back to the defaults above.
   # identity:  API_KEY (default) | IP | API_KEY_OR_IP
   # algorithm: TOKEN_BUCKET (default) | FIXED_WINDOW | SLIDING_WINDOW_LOG | SLIDING_WINDOW_COUNTER
