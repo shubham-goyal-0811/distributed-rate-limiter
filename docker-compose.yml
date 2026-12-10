@@ -6,6 +6,9 @@ x-gateway: &gateway
     REDIS_HOST: redis
     # nginx is the one proxy in front; gateways publish no ports, so they are only reachable via it.
     TRUSTED_PROXIES: "1"
+    # Enables /admin/limits. The fallback is a known value for this local stack only;
+    # set ADMIN_TOKEN to a real secret anywhere the port is reachable by others.
+    ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
   depends_on:
     upstream:
       condition: service_started

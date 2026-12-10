@@ -30,10 +30,10 @@ check() { # check <description> <condition result: 0 = pass>
   if [[ "$2" == 0 ]]; then echo "PASS  $1"; else echo "FAIL  $1"; failed=1; fi
 }
 
-# One line per request: status, serving instance, RateLimit-Limit.
+# One line per request: status|serving instance|RateLimit-Limit.
 burst() { # burst <count> <parallel>
   seq 1 "$1" | xargs -P "$2" -I{} curl -s -o /dev/null -H "X-API-Key: $API_KEY" \
-    -w '%{http_code} %header{x-gateway-instance} %header{ratelimit-limit}\n' "$BASE_URL$PATH_UNDER_TEST"
+    -w '%{http_code}|%header{x-gateway-instance}|%header{ratelimit-limit}\n' "$BASE_URL$PATH_UNDER_TEST"
 }
 
 code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/admin/limits")
@@ -49,17 +49,17 @@ check "PUT override $CLIENT_ID on $ROUTE_ID = $NEW_LIMIT/min -> 200 (got $code)"
 sleep 1
 
 results=$(burst "$BURST" "$PARALLEL")
-ok=$(grep -c '^200 ' <<<"$results" || true)
-limited=$(grep -c '^429 ' <<<"$results" || true)
-instances=$(awk '{print $2}' <<<"$results" | sort -u | grep -c . || true)
-wrong_limit=$(awk -v l="$NEW_LIMIT" '$3 != l' <<<"$results" | grep -c . || true)
+ok=$(grep -c '^200|' <<<"$results" || true)
+limited=$(grep -c '^429|' <<<"$results" || true)
+instances=$(awk -F'|' '{print $2}' <<<"$results" | sort -u | grep -c . || true)
+wrong_limit=$(awk -F'|' -v l="$NEW_LIMIT" '$3 != l' <<<"$results" | grep -c . || true)
 
 check "burst of $BURST admitted exactly $NEW_LIMIT (got $ok x 200, $limited x 429)" \
   "$([[ "$ok" == "$NEW_LIMIT" && "$limited" == $((BURST - NEW_LIMIT)) ]]; echo $?)"
 check "responses came from all $INSTANCES instances (got $instances)" "$([[ "$instances" == "$INSTANCES" ]]; echo $?)"
 check "every response reported RateLimit-Limit $NEW_LIMIT ($wrong_limit did not)" "$([[ "$wrong_limit" == 0 ]]; echo $?)"
 if [[ "$wrong_limit" != 0 ]]; then
-  awk -v l="$NEW_LIMIT" '$3 != l' <<<"$results" | sort | uniq -c
+  awk -F'|' -v l="$NEW_LIMIT" '$3 != l' <<<"$results" | sort | uniq -c
 fi
 
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$OVERRIDE_URL" -H "X-Admin-Token: $ADMIN_TOKEN")
@@ -68,8 +68,8 @@ sleep 1
 
 # Sequential, so nginx's round-robin visits every instance.
 results=$(burst $((INSTANCES * 2)) 1)
-instances=$(awk '{print $2}' <<<"$results" | sort -u | grep -c . || true)
-restored=$(awk -v l="$CONFIGURED_LIMIT" '$1 == 200 && $3 == l' <<<"$results" | grep -c . || true)
+instances=$(awk -F'|' '{print $2}' <<<"$results" | sort -u | grep -c . || true)
+restored=$(awk -F'|' -v l="$CONFIGURED_LIMIT" '$1 == 200 && $3 == l' <<<"$results" | grep -c . || true)
 check "after DELETE all $INSTANCES instances back to $CONFIGURED_LIMIT ($restored/$((INSTANCES * 2)) responses, $instances instances)" \
   "$([[ "$restored" == $((INSTANCES * 2)) && "$instances" == "$INSTANCES" ]]; echo $?)"
 
