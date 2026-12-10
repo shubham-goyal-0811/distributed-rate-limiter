@@ -9,6 +9,8 @@ x-gateway: &gateway
     # Enables /admin/limits. The fallback is a known value for this local stack only;
     # set ADMIN_TOKEN to a real secret anywhere the port is reachable by others.
     ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+    # LOCAL_FALLBACK splits each limit across this many instances while Redis is down.
+    GATEWAY_INSTANCES: "4"
   depends_on:
     upstream:
       condition: service_started

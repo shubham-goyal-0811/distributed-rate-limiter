@@ -39,6 +39,8 @@ jobs:
         run: ./scripts/cross-instance-check.sh
       - name: Dynamic config check (an override set on one instance applies on all 4)
         run: ./scripts/dynamic-config-check.sh
+      - name: Chaos check (kill Redis, check each failure mode, restart, check recovery)
+        run: ./scripts/chaos-check.sh
       - name: Dump logs on failure
         if: failure()
         run: docker compose logs --no-color

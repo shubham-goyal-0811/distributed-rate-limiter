@@ -10,8 +10,10 @@
 #   2. Start Redis again. All instances must go back to Redis decisions on their own, and
 #      the script reports how long that took.
 #
-# Uses the FREE demo caller (100/min) on paths no other check touches. Redis restarts empty
-# (no persistence in this stack), which is fine here. Needs curl >= 7.84 for %header{}.
+# Uses the FREE demo caller (100/min). Run on a freshly started stack: the in-memory
+# fallback buckets live in the gateway processes, so a second run within a minute finds them
+# still partly spent. Redis restarts empty (no persistence in this stack), which is fine here.
+# Needs curl >= 7.84 for %header{}.
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
@@ -35,11 +37,14 @@ fire() { # fire <path> <count> <parallel>
     "$BASE_URL$1"
 }
 count() { grep -c "$1" <<<"$2" || true; }
+# Decided by Redis: no fallback header, RateLimit-Limit present. 200 or 429 both count: the
+# route's bucket may already be spent by an earlier check (buckets are per route, not per path).
+redis_decided() { awk -F'|' '($1 == 200 || $1 == 429) && $3 == "" && $4 != ""' <<<"$1" | grep -c . || true; }
 p99_ms() { awk -F'|' '{print $5 * 1000}' <<<"$1" | sort -n | awk '{v[NR]=$1} END {i=int(NR*0.99); if (i<1) i=1; printf "%.0f", v[i]}'; }
 
 results=$(fire /sliding-log/chaos-baseline 8 1)
-check "baseline: Redis decides (no fallback header on 8 responses)" \
-  "$([[ $(awk -F'|' '$1 == 200 && $3 == ""' <<<"$results" | grep -c .) == 8 ]]; echo $?)"
+check "baseline: Redis decides ($(redis_decided "$results")/8 responses without fallback)" \
+  "$([[ $(redis_decided "$results") == 8 ]]; echo $?)"
 
 echo "Killing Redis..."
 docker compose kill redis >/dev/null 2>&1
@@ -81,7 +86,7 @@ started_at=$(date +%s%N)
 recovered=0
 while (( ($(date +%s%N) - started_at) / 1000000000 < RECOVERY_TIMEOUT_S )); do
   results=$(fire /sliding-log/chaos-recovery 8 1)
-  if [[ $(awk -F'|' '$1 == 200 && $3 == ""' <<<"$results" | grep -c .) == 8 ]]; then
+  if [[ $(redis_decided "$results") == 8 ]]; then
     recovered=1
     break
   fi
@@ -91,5 +96,21 @@ recovery_ms=$(( ($(date +%s%N) - started_at) / 1000000 ))
 instances=$(awk -F'|' '{print $2}' <<<"$results" | sort -u | grep -c . || true)
 check "recovery: all $instances instances back on Redis ${recovery_ms} ms after Redis was started" \
   "$([[ "$recovered" == 1 && "$instances" == "$INSTANCES" ]]; echo $?)"
+
+# Half-open lets 5 trial calls through per instance before closing; keep traffic flowing and
+# ask each instance (round-robin: 8 sequential calls reach all 4) for its breaker state.
+closed=0
+deadline=$(( $(date +%s) + 30 ))
+while (( $(date +%s) < deadline )); do
+  fire /sliding-log/chaos-recovery 24 1 >/dev/null
+  states=$(for _ in $(seq 1 $((INSTANCES * 2))); do
+    curl -s -D - "$BASE_URL/actuator/circuitbreakers" | tr -d '\r' \
+      | awk -F': ' 'tolower($1)=="x-gateway-instance"{i=$2} /"state"/{match($0, /"state":"[A-Z_]+"/); print i, substr($0, RSTART+9, RLENGTH-10)}'
+  done | sort -u)
+  closed=$(grep -c ' CLOSED$' <<<"$states" || true)
+  [[ "$closed" == "$INSTANCES" ]] && break
+  sleep 1
+done
+check "recovery: circuit breaker CLOSED on $closed/$INSTANCES instances" "$([[ "$closed" == "$INSTANCES" ]]; echo $?)"
 
 exit "$failed"
