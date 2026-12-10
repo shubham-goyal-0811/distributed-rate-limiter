@@ -1,6 +1,7 @@
 package dev.ratelimiter.gateway.config;
 
 import dev.ratelimiter.gateway.limiter.Algorithm;
+import dev.ratelimiter.gateway.limiter.FailureMode;
 import dev.ratelimiter.gateway.limiter.Tier;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -42,11 +43,13 @@ public record RateLimiterProperties(
     }
 
     /**
-     * @param algorithm algorithm for this route; null means the default
-     * @param identity  how callers are identified on this route; null means API_KEY
-     * @param tiers     per-tier limit overrides for this route; missing tiers use the tier default
+     * @param algorithm   algorithm for this route; null means the default
+     * @param identity    how callers are identified on this route; null means API_KEY
+     * @param tiers       per-tier limit overrides for this route; missing tiers use the tier default
+     * @param failureMode what to do when Redis can't answer; null means FAIL_OPEN
      */
-    public record RoutePolicy(Algorithm algorithm, IdentityMode identity, Map<Tier, Limit> tiers) {
+    public record RoutePolicy(Algorithm algorithm, IdentityMode identity, Map<Tier, Limit> tiers,
+                              FailureMode failureMode) {
         public RoutePolicy {
             tiers = tiers == null ? Map.of() : Map.copyOf(tiers);
         }

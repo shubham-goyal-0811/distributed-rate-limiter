@@ -4,6 +4,7 @@ import dev.ratelimiter.gateway.config.RateLimiterProperties.Client;
 import dev.ratelimiter.gateway.config.RateLimiterProperties.Limit;
 import dev.ratelimiter.gateway.config.RateLimiterProperties.RoutePolicy;
 import dev.ratelimiter.gateway.limiter.Algorithm;
+import dev.ratelimiter.gateway.limiter.FailureMode;
 import dev.ratelimiter.gateway.limiter.LimitPolicy;
 import dev.ratelimiter.gateway.limiter.Tier;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +36,8 @@ public class PolicyResolver {
 
     static final Algorithm DEFAULT_ALGORITHM = Algorithm.TOKEN_BUCKET;
     static final IdentityMode DEFAULT_IDENTITY = IdentityMode.API_KEY;
+    /** A limiter outage should not become an API outage unless a route opts in to that. */
+    static final FailureMode DEFAULT_FAILURE_MODE = FailureMode.FAIL_OPEN;
 
     private final RateLimiterProperties properties;
     private final OverrideSource overrides;
@@ -64,6 +67,11 @@ public class PolicyResolver {
     public IdentityMode identityFor(String routeId) {
         RoutePolicy route = properties.routes().get(routeId);
         return route != null && route.identity() != null ? route.identity() : DEFAULT_IDENTITY;
+    }
+
+    public FailureMode failureModeFor(String routeId) {
+        RoutePolicy route = properties.routes().get(routeId);
+        return route != null && route.failureMode() != null ? route.failureMode() : DEFAULT_FAILURE_MODE;
     }
 
     /** For a caller without a client id (identified by IP). */

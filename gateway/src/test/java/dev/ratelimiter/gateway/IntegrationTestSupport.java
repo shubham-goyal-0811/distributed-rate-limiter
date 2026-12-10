@@ -36,6 +36,9 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
         // As if behind one proxy (nginx), so tests can set the client IP via X-Forwarded-For.
         "ratelimiter.trusted-proxies=1",
         "ratelimiter.admin.token=" + IntegrationTestSupport.ADMIN_TOKEN,
+        // Generous, so a JIT warm-up or GC pause on a CI runner can't turn an exact-count
+        // assertion into a fallback decision. RedisOutageTest covers the timeout itself.
+        "resilience4j.timelimiter.instances.redis.timeout-duration=2s",
 })
 public abstract class IntegrationTestSupport {
 
