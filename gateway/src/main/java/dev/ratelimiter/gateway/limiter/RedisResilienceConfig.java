@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -31,6 +32,12 @@ class RedisResilienceConfig {
     RedisGuard redisGuard(CircuitBreakerRegistry breakers, TimeLimiterRegistry timeLimiters,
                           LocalFallbackLimiter localFallbackLimiter) {
         return new RedisGuard(breakers.circuitBreaker(REDIS), timeLimiters.timeLimiter(REDIS), localFallbackLimiter);
+    }
+
+    @Bean
+    RateLimiterWarmUp rateLimiterWarmUp(List<RateLimiter> limiters, LocalFallbackLimiter localFallbackLimiter,
+                                        @Value("${ratelimiter.warm-up.checks:100}") int checksPerLimiter) {
+        return new RateLimiterWarmUp(limiters, localFallbackLimiter, checksPerLimiter);
     }
 
     /**
