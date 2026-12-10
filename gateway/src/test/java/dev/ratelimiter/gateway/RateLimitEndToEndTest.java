@@ -28,7 +28,8 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
     @Test
     void unknownApiKeyIs401() {
         client.get().uri("/anything").header("X-API-Key", "nope").exchange()
-                .expectStatus().isUnauthorized();
+                .expectStatus().isUnauthorized()
+                .expectHeader().exists("X-Gateway-Instance");
     }
 
     @Test
@@ -51,6 +52,7 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
         client.get().uri("/anything").header("X-API-Key", FREE_KEY).exchange()
                 .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
                 .expectHeader().valueEquals("RateLimit-Remaining", "0")
+                .expectHeader().exists("X-Gateway-Instance")
                 .expectHeader().exists("Retry-After")
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("rate_limited")
@@ -106,20 +108,23 @@ class RateLimitEndToEndTest extends IntegrationTestSupport {
 
     // --- algorithm selection: each demo route is configured with a different algorithm ---
 
+    // FREE, not PAID: a key's TTL is the time until it would be back to its initial state, and
+    // PAID's token bucket (1000/min) refills one token in 60 ms, so its key could expire before
+    // the assertion reads it. FREE on "upstream" is 3/min here: 20 s per token.
     @ParameterizedTest
     @CsvSource({
-            "/anything,                 upstream,        tb",
-            "/fixed-window/orders,      fixed-window,    fw",
-            "/sliding-log/orders,       sliding-log,     swl",
-            "/sliding-counter/orders,   sliding-counter, swc",
+            "/anything,                 upstream,        tb,  3",
+            "/fixed-window/orders,      fixed-window,    fw,  100",
+            "/sliding-log/orders,       sliding-log,     swl, 100",
+            "/sliding-counter/orders,   sliding-counter, swc, 100",
     })
-    void eachRouteUsesItsConfiguredAlgorithm(String path, String routeId, String keySuffix) {
-        client.get().uri(path).header("X-API-Key", "paid-demo-key").exchange()
+    void eachRouteUsesItsConfiguredAlgorithm(String path, String routeId, String keySuffix, long limit) {
+        client.get().uri(path).header("X-API-Key", FREE_KEY).exchange()
                 .expectStatus().isOk()
-                .expectHeader().valueEquals("RateLimit-Limit", "1000")
-                .expectHeader().valueEquals("RateLimit-Remaining", "999");
+                .expectHeader().valueEquals("RateLimit-Limit", Long.toString(limit))
+                .expectHeader().valueEquals("RateLimit-Remaining", Long.toString(limit - 1));
 
-        assertThat(redis.hasKey("rl:{" + routeId + ":key:demo-paid}:" + keySuffix).block()).isTrue();
+        assertThat(redis.hasKey("rl:{" + routeId + ":key:demo-free}:" + keySuffix).block()).isTrue();
     }
 
     private WebTestClient.ResponseSpec anonymous(String forwardedFor) {

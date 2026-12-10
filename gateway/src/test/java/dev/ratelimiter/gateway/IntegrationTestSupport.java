@@ -1,6 +1,7 @@
 package dev.ratelimiter.gateway;
 
 import com.sun.net.httpserver.HttpServer;
+import dev.ratelimiter.gateway.overrides.OverrideSync;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +22,7 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
 /**
  * Base for tests that need real Redis. One Redis container and one stub upstream are shared
  * by every subclass (singleton pattern), so Spring's cached context stays valid across classes.
- * Redis is flushed before each test.
+ * Redis is flushed, and the in-memory limit overrides reloaded, before each test.
  *
  * Skipped locally without Docker, never in CI (see {@link DockerRequiredCondition}).
  */
@@ -34,8 +35,11 @@ import static org.springframework.boot.test.context.SpringBootTest.WebEnvironmen
         "ratelimiter.routes.public.tiers.ANONYMOUS.period=1m",
         // As if behind one proxy (nginx), so tests can set the client IP via X-Forwarded-For.
         "ratelimiter.trusted-proxies=1",
+        "ratelimiter.admin.token=" + IntegrationTestSupport.ADMIN_TOKEN,
 })
 public abstract class IntegrationTestSupport {
+
+    protected static final String ADMIN_TOKEN = "test-admin-token";
 
     static final GenericContainer<?> REDIS =
             new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine")).withExposedPorts(6379);
@@ -45,6 +49,9 @@ public abstract class IntegrationTestSupport {
 
     @Autowired
     protected ReactiveStringRedisTemplate redis;
+
+    @Autowired
+    protected OverrideSync overrides;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -57,6 +64,8 @@ public abstract class IntegrationTestSupport {
     @BeforeEach
     void flushRedis() {
         redis.getConnectionFactory().getReactiveConnection().serverCommands().flushAll().block();
+        // FLUSHALL publishes nothing: drop overrides left in memory by the previous test.
+        overrides.reload().block();
     }
 
     private static HttpServer startUpstream() {

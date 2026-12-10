@@ -3,7 +3,6 @@ package dev.ratelimiter.gateway.web;
 import dev.ratelimiter.gateway.config.IdentityMode;
 import dev.ratelimiter.gateway.config.PolicyResolver;
 import dev.ratelimiter.gateway.config.RateLimiterProperties;
-import dev.ratelimiter.gateway.limiter.Tier;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
@@ -42,11 +41,11 @@ public class CallerResolver {
     }
 
     private Optional<Caller> byApiKey(String apiKey) {
-        return policies.clientFor(apiKey).map(c -> new Caller("key:" + c.id(), c.tier()));
+        return policies.clientFor(apiKey).map(c -> Caller.client(c.id(), c.tier()));
     }
 
     private Caller byIp(ServerWebExchange exchange) {
-        return new Caller("ip:" + clientIp(exchange), Tier.ANONYMOUS);
+        return Caller.ip(clientIp(exchange));
     }
 
     /**

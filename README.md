@@ -16,6 +16,9 @@ enforcing per-client, per-route limits consistently across N stateless gateway i
 - `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` on every response;
   `429` with `Retry-After` and a JSON body when limited; `401` for missing or unknown keys.
 - Every Redis key carries a TTL; all scripts use Redis `TIME`, never the instance's clock.
+- Limits changeable at runtime through `/admin/limits`, with no restart: per client, per
+  client and route, or per route and tier. Stored in Redis, pushed to every instance by
+  pub/sub (details below).
 
 ## Layout
 
@@ -25,7 +28,7 @@ gateway/              Spring Cloud Gateway app (Java 21, Maven)
 deploy/nginx-lb/      nginx load balancer in front of the gateway instances
 deploy/upstream/      mock upstream (nginx returning a fixed response)
 docker-compose.yml    full local environment: 4 gateway instances, nginx, Redis, upstream
-scripts/              smoke test, cross-instance check, (later) benchmark runners
+scripts/              smoke test, cross-instance and dynamic-config checks, (later) benchmarks
 .github/workflows/    CI
 ```
 
@@ -49,13 +52,55 @@ The `X-Gateway-Instance` response header shows which gateway instance served the
 Demo keys: `free-demo-key` (FREE, 100/min), `paid-demo-key` (PAID, 1000/min).
 Anonymous callers on `/public/**` get 20/min per IP.
 
+## Changing limits at runtime
+
+```bash
+TOKEN=local-admin-token   # compose default; set ADMIN_TOKEN for anything non-local
+
+# demo-free gets 5/min on /fixed-window/**, on every instance, from the next request on
+curl -X PUT http://localhost:8080/admin/limits/clients/demo-free/routes/fixed-window   -H "X-Admin-Token: $TOKEN" -H 'Content-Type: application/json'   -d '{"limit": 5, "period": "1m"}'
+
+curl -H "X-Admin-Token: $TOKEN" http://localhost:8080/admin/limits          # list
+curl -X DELETE -H "X-Admin-Token: $TOKEN"   http://localhost:8080/admin/limits/clients/demo-free/routes/fixed-window  # undo
+```
+
+| Endpoint (`PUT` to set, `DELETE` to remove) | Applies to |
+|---|---|
+| `/admin/limits/clients/{clientId}/routes/{routeId}` | one client on one route |
+| `/admin/limits/clients/{clientId}` | one client on every route |
+| `/admin/limits/routes/{routeId}/tiers/{tier}` | every caller of one tier on one route |
+
+The most specific limit wins: client + route, then client, then route + tier (Redis), then
+route + tier (`application.yml`), then the tier default (`application.yml`). Clients are
+addressed by client id, never by API key. Unknown route or client ids are rejected (404), so a
+typo can't create an override that silently never applies. Only the limit and period are
+dynamic; a route's algorithm and identity mode stay in `application.yml`, since switching
+algorithm would discard every caller's current state.
+
+How a change reaches every instance:
+
+1. The admin call writes the override to one Redis hash (`rl:config:overrides`), then
+   publishes on `rl:config:changed`.
+2. Every instance is subscribed and reloads the whole hash into an immutable in-memory
+   snapshot. Requests only read that snapshot, so overrides add no Redis call per request.
+3. Pub/sub is fire-and-forget: a message sent while an instance is disconnected is lost. So
+   each instance also reloads when its subscription (re)starts, and every 30 s
+   (`ratelimiter.overrides.resync-interval`). That interval is the longest a missed change
+   can go unseen.
+4. If Redis is down when an instance starts, it starts on the `application.yml` limits
+   after at most 5 s and catches up once Redis is back.
+
+The admin API needs `X-Admin-Token` (`ADMIN_TOKEN`). With no token configured it is disabled
+(403), so a deployment that forgets one is closed rather than open.
+
 ## Build and test
 
 ```bash
 cd gateway
-./mvnw verify                      # 100 tests; Redis tests use Testcontainers
+./mvnw verify                      # 126 tests; Redis tests use Testcontainers
 cd ..
 ./scripts/cross-instance-check.sh  # against a fresh `docker compose up` stack
+./scripts/dynamic-config-check.sh  # same stack: an override set on one instance applies on all
 ```
 
 ## Results so far
@@ -111,6 +156,25 @@ The window algorithms admit exactly the limit. The token bucket's extra 13 are e
 it refills continuously at 100/min, which adds about 14 tokens over an 8.5 s burst. Without
 a shared counter, 4 instances would admit up to 400. The burst duration is dominated by
 starting 300 `curl` processes from a shell, so it is not a latency measurement.
+
+### A limit change reaches every instance
+
+`scripts/dynamic-config-check.sh` (runs in CI) sets an override of 20/min for one client
+through the load balancer, so the `PUT` lands on one instance. After a 1 s pause, 100
+concurrent requests go through nginx round-robin to all 4 instances.
+Measured locally on 2026-12-10 (same setup as above):
+
+| Check | Result |
+|---|---|
+| Admitted after the override | 20 of 100 (80 rejected with 429) |
+| Instances that served the burst | 4 of 4 |
+| Responses reporting `RateLimit-Limit: 20` | 100 of 100, allowed and rejected |
+| After `DELETE`, responses reporting the configured 1000 | 8 of 8, from all 4 instances |
+
+The periodic resync is 30 s, so the change could only have arrived within the 1 s pause by
+pub/sub. `OverrideSyncTest` checks the same thing between two instances in-process, with the
+resync set to one hour, and separately checks that the resync alone picks up a change whose
+message was lost.
 
 ### Algorithm behaviour at window boundaries
 
